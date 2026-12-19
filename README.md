@@ -1,6 +1,8 @@
 > **Fork maintained by Naoufal-Charafat.** The upstream project was archived on 2026-09-30. This fork fixes
 > `guarded_load_list() got an unexpected keyword argument 'modules'` with ComfyUI cores from December 2026
-> (the `_load_list` guard now accepts and honours the new `modules` filter). Licence unchanged: GPL-3.0.
+> (the `_load_list` guard now accepts and honours the new `modules` filter) and
+> `cannot import name 'lowvram_available'` in DisTorch2 (removed from core; `free_memory` now also gets
+> `for_dynamic`/`pins_required` like core `load_models_gpu`). Licence unchanged: GPL-3.0.
 
 > [!IMPORTANT]
 > **This repository will be archived on 30 September 2026. It is no longer maintained.**

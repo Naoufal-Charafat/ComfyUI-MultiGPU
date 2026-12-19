@@ -36,9 +36,23 @@ def register_patched_safetensor_modelpatcher():
 
 
         # PATCH load_models_gpu with correct memory calculations per model flags
+        def _free_memory_compat(memory_required, device, for_dynamic=False, pins_required=0):
+            """Call core free_memory with the keywords the running ComfyUI accepts (older cores lack them)."""
+            import inspect
+            from comfy.model_management import free_memory
+            params = inspect.signature(free_memory).parameters
+            kwargs = {}
+            if "for_dynamic" in params:
+                kwargs["for_dynamic"] = for_dynamic
+            if "pins_required" in params and pins_required:
+                kwargs["pins_required"] = pins_required
+            return free_memory(memory_required, device, **kwargs)
+
         def patched_load_models_gpu(models, memory_required=0, force_patch_weights=False, minimum_memory_required=None, force_full_load=False):
             from comfy.model_management import cleanup_models_gc, get_free_memory, free_memory, current_loaded_models
-            from comfy.model_management import VRAMState, vram_state, lowvram_available, MIN_WEIGHT_MEMORY_RATIO
+            from comfy.model_management import VRAMState, vram_state, MIN_WEIGHT_MEMORY_RATIO
+            # `lowvram_available` was removed from ComfyUI core (Dec 2026): low-VRAM loading is always available now.
+            lowvram_available = getattr(mm, "lowvram_available", True)
             from comfy.model_management import minimum_inference_memory, extra_reserved_memory, is_device_cpu
 
             multigpu_memory_log("load_models_gpu_top_level", "start")
@@ -111,6 +125,13 @@ def register_patched_safetensor_modelpatcher():
             # DisTorch Processing
             total_memory_required = {}
             eject_device = None
+            # ComfyUI core (Dec 2026) frees memory differently for dynamic-VRAM models and pins host memory for the
+            # rest; mirror what core load_models_gpu passes to free_memory.
+            free_for_dynamic = all(getattr(lm.model, "is_dynamic", lambda: False)() for lm in models_to_load)
+            total_pins_required = {}
+            for lm in models_to_load:
+                if not getattr(lm.model, "is_dynamic", lambda: False)():
+                    total_pins_required[lm.device] = total_pins_required.get(lm.device, 0) + lm.model_memory()
 
             for loaded_model in models_to_load:
                 device = loaded_model.device
@@ -161,10 +182,10 @@ def register_patched_safetensor_modelpatcher():
                     if device == eject_device:
                         total_device_memory = mm.get_total_memory(device)
                         logger.mgpu_mm_log(f"[LOAD_MODELS_GPU] eject_models=1, is_distorch=1 → using MAX memory ({total_device_memory/(1024**3):.2f}GB) for eviction")
-                        free_memory(total_device_memory,device)
+                        _free_memory_compat(total_device_memory, device, free_for_dynamic, total_pins_required.get(device, 0))
                     else:
                         logger.mgpu_mm_log(f"[LOAD_MODELS_GPU] eject_models=0, using Comfy Core Computed memory ({(device_memory * 1.1 + extra_mem)/(1024**3):.2f}GB) for eviction")
-                        free_memory(device_memory * 1.1 + extra_mem, device)
+                        _free_memory_compat(device_memory * 1.1 + extra_mem, device, free_for_dynamic, total_pins_required.get(device, 0))
 
             multigpu_memory_log("free_memory/minimum_memory_required", "post/pre")
 
@@ -176,7 +197,7 @@ def register_patched_safetensor_modelpatcher():
                     logger.mgpu_mm_log(f"[MIN_MEMORY_CHECK] Device {device}: free={free_mem_gb:.2f}GB, required={min_required_gb:.2f}GB, will_evict={free_mem < minimum_memory_required}")
 
                     if free_mem < minimum_memory_required:
-                        models_l = free_memory(minimum_memory_required, device)
+                        models_l = _free_memory_compat(minimum_memory_required, device, free_for_dynamic)
                         logger.mgpu_mm_log(f"[EVICTION] Device {device}: unloaded {len(models_l)} models due to insufficient memory")
                         logging.info(f"{len(models_l)} models unloaded.")
 
